@@ -1,16 +1,21 @@
 import type { TtsVoice } from '../types/toeic';
 import { formatTextForSpeech } from './speechFormat';
 import { formatQuotaMessageVi } from './ttsQuota';
+import { isRiffWavBuffer, normalizeToCleanWavBuffer } from './wavDecoder';
 
-const IDB_NAME = 'codexr-tts-cache-v1';
+const LEGACY_IDB_NAME = 'codexr-tts-cache-v1';
+const IDB_NAME = 'codexr-tts-cache-v2';
 const IDB_STORE = 'clips';
 const COOLDOWN_KEY = 'codexr-tts-cooldown-v1';
 const MAX_MEMORY_CLIPS = 180;
 
-const memoryCache = new Map<string, Blob>();
-const inflightFetches = new Map<string, Promise<Blob>>();
+// Store raw ArrayBuffers instead of Blobs to prevent Safari/iOS WebKit's
+// NotFoundError: "The object can not be found here." when reading evicted IDB blobs.
+const memoryCache = new Map<string, ArrayBuffer>();
+const inflightFetches = new Map<string, Promise<ArrayBuffer>>();
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+let legacyCleaned = false;
 let memCooldown: { untilMs: number; isDaily: boolean; message: string } | null = null;
 
 export class TtsApiError extends Error {
@@ -89,8 +94,19 @@ export function getTtsCooldownRemainingMs(): number {
   return cd ? Math.max(0, cd.untilMs - Date.now()) : 0;
 }
 
+function cleanupLegacyIdbOnce(): void {
+  if (legacyCleaned || typeof indexedDB === 'undefined') return;
+  legacyCleaned = true;
+  try {
+    indexedDB.deleteDatabase(LEGACY_IDB_NAME);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 function openCacheDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  cleanupLegacyIdbOnce();
   if (!dbPromise) {
     dbPromise = new Promise((resolve) => {
       try {
@@ -111,7 +127,29 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-async function readFromIdb(key: string): Promise<Blob | null> {
+function toCleanArrayBuffer(val: unknown): ArrayBuffer | null {
+  if (val instanceof ArrayBuffer && val.byteLength > 44) {
+    return val.slice(0);
+  }
+  if (ArrayBuffer.isView(val) && val.byteLength > 44) {
+    const view = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+    return view.slice().buffer;
+  }
+  return null;
+}
+
+async function deleteFromIdb(key: string): Promise<void> {
+  const db = await openCacheDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(key);
+  } catch {
+    // Ignore delete errors
+  }
+}
+
+async function readFromIdb(key: string): Promise<ArrayBuffer | null> {
   const db = await openCacheDb();
   if (!db) return null;
   return new Promise((resolve) => {
@@ -119,10 +157,13 @@ async function readFromIdb(key: string): Promise<Blob | null> {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => {
-        const val = req.result;
-        if (val instanceof Blob && val.size > 0) {
-          resolve(val.type ? val : new Blob([val], { type: 'audio/wav' }));
+        const buf = toCleanArrayBuffer(req.result);
+        if (buf && isRiffWavBuffer(buf)) {
+          resolve(buf);
           return;
+        }
+        if (req.result !== undefined) {
+          void deleteFromIdb(key);
         }
         resolve(null);
       };
@@ -133,20 +174,21 @@ async function readFromIdb(key: string): Promise<Blob | null> {
   });
 }
 
-async function writeToIdb(key: string, blob: Blob): Promise<void> {
+async function writeToIdb(key: string, buffer: ArrayBuffer): Promise<void> {
   const db = await openCacheDb();
   if (!db) return;
   try {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(blob, key);
+    // Copy into an owned Uint8Array/ArrayBuffer before storing
+    tx.objectStore(IDB_STORE).put(buffer.slice(0), key);
   } catch {
     // Ignore storage quota errors
   }
 }
 
-function setMemoryClip(key: string, blob: Blob): void {
+function setMemoryClip(key: string, buffer: ArrayBuffer): void {
   if (memoryCache.has(key)) memoryCache.delete(key);
-  memoryCache.set(key, blob);
+  memoryCache.set(key, buffer.slice(0));
   while (memoryCache.size > MAX_MEMORY_CLIPS) {
     const oldest = memoryCache.keys().next().value;
     if (oldest === undefined) break;
@@ -154,11 +196,12 @@ function setMemoryClip(key: string, blob: Blob): void {
   }
 }
 
-export async function fetchNaturalVoiceBlob(
+export async function fetchNaturalVoiceBuffer(
   rawText: string,
   voice: TtsVoice = 'Kore',
-  lang: 'en-US' | 'en-GB' = 'en-US'
-): Promise<Blob> {
+  lang: 'en-US' | 'en-GB' = 'en-US',
+  options?: { bypassCache?: boolean }
+): Promise<ArrayBuffer> {
   const spokenText = formatTextForSpeech(rawText);
   if (!spokenText) {
     throw new TtsApiError('Không có văn bản hợp lệ để phát âm.', { status: 400 });
@@ -166,17 +209,22 @@ export async function fetchNaturalVoiceBlob(
 
   const cacheKey = `${voice}|${lang}|${spokenText.toLowerCase()}`;
 
-  // 1. Always serve cached clips even when the TTS API quota is cooling down.
-  const memHit = memoryCache.get(cacheKey);
-  if (memHit) {
-    setMemoryClip(cacheKey, memHit);
-    return memHit;
-  }
+  if (options?.bypassCache) {
+    memoryCache.delete(cacheKey);
+    void deleteFromIdb(cacheKey);
+  } else {
+    // 1. Always serve cached clips even when the TTS API quota is cooling down.
+    const memHit = memoryCache.get(cacheKey);
+    if (memHit && isRiffWavBuffer(memHit)) {
+      setMemoryClip(cacheKey, memHit);
+      return memHit.slice(0);
+    }
 
-  const idbHit = await readFromIdb(cacheKey);
-  if (idbHit) {
-    setMemoryClip(cacheKey, idbHit);
-    return idbHit;
+    const idbHit = await readFromIdb(cacheKey);
+    if (idbHit) {
+      setMemoryClip(cacheKey, idbHit);
+      return idbHit.slice(0);
+    }
   }
 
   // 2. Respect client-side cooldown circuit breaker to avoid spamming 429 requests.
@@ -192,7 +240,7 @@ export async function fetchNaturalVoiceBlob(
   }
 
   const existing = inflightFetches.get(cacheKey);
-  if (existing) return existing;
+  if (existing) return existing.then((buf) => buf.slice(0));
 
   const task = (async () => {
     const res = await fetch('/api/tts', {
@@ -238,14 +286,15 @@ export async function fetchNaturalVoiceBlob(
       });
     }
 
-    const arrayBuffer = await res.arrayBuffer();
-    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+    const mimeType = res.headers.get('content-type') || '';
+    const rawArrayBuffer = await res.arrayBuffer();
+    if (!rawArrayBuffer || rawArrayBuffer.byteLength === 0) {
       throw new TtsApiError('Empty audio clip returned from server.', { status: 502 });
     }
-    const blob = new Blob([arrayBuffer], { type: 'audio/wav' });
-    setMemoryClip(cacheKey, blob);
-    void writeToIdb(cacheKey, blob);
-    return blob;
+    const cleanWavBuffer = normalizeToCleanWavBuffer(rawArrayBuffer, mimeType);
+    setMemoryClip(cacheKey, cleanWavBuffer);
+    void writeToIdb(cacheKey, cleanWavBuffer);
+    return cleanWavBuffer;
   })();
 
   inflightFetches.set(cacheKey, task);
@@ -253,7 +302,7 @@ export async function fetchNaturalVoiceBlob(
     inflightFetches.delete(cacheKey);
   });
 
-  return task;
+  return task.then((buf) => buf.slice(0));
 }
 
 export async function clearAudioCache(): Promise<void> {

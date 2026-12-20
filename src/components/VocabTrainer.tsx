@@ -77,7 +77,7 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
     return 'all';
   };
 
-  const { play: playAudio } = useVocabAudio();
+  const { play: playAudio, unlockAudio } = useVocabAudio();
   const [groupFilter, setGroupFilter] = useState<GroupFilter>(resolveInitialGroup);
   const [selectedSheet, setSelectedSheet] = useState<number>(initialSheet);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -95,8 +95,20 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
   const playAudioRef = useRef(playAudio);
   playAudioRef.current = playAudio;
   const lastLaunchTokenRef = useRef<number>(launchToken);
-  const pendingRestoreRef = useRef<{ page: number; cardId: string } | null>(
-    initialPage > 1 || initialCardId ? { page: Math.max(1, initialPage), cardId: initialCardId } : null
+  const pendingRestoreRef = useRef<{
+    group: GroupFilter;
+    sheet: number;
+    page: number;
+    cardId: string;
+  } | null>(
+    initialPage > 1 || initialCardId
+      ? {
+          group: resolveInitialGroup(),
+          sheet: initialSheet,
+          page: Math.max(1, initialPage),
+          cardId: initialCardId,
+        }
+      : null
   );
   const lastReportedResumeKeyRef = useRef<string>('');
   const lastMarkedPracticedIdRef = useRef<string>('');
@@ -111,7 +123,12 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
     const nextGroup: GroupFilter =
       initialGroup ?? (initialSheet >= 11 ? 'part1' : initialSheet >= 1 ? 'core' : 'all');
     const nextPage = Math.max(1, initialPage || 1);
-    pendingRestoreRef.current = { page: nextPage, cardId: initialCardId || '' };
+    pendingRestoreRef.current = {
+      group: nextGroup,
+      sheet: initialSheet,
+      page: nextPage,
+      cardId: initialCardId || '',
+    };
     setGroupFilter(nextGroup);
     setSelectedSheet(initialSheet);
     setStatusFilter('all');
@@ -186,16 +203,27 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
       : activeCard.term
     : '';
 
+  const filteredItemsRef = useRef<VocabItem[]>(filteredItems);
+  filteredItemsRef.current = filteredItems;
   const skipFirstFilterResetRef = useRef(true);
 
   useEffect(() => {
     if (pendingRestoreRef.current) {
       const pending = pendingRestoreRef.current;
+      // Wait until React commits the matching deck/filter state before resolving cardId
+      if (
+        groupFilter !== pending.group ||
+        selectedSheet !== pending.sheet ||
+        statusFilter !== 'all' ||
+        localQuery !== ''
+      ) {
+        return;
+      }
       pendingRestoreRef.current = null;
       skipFirstFilterResetRef.current = false;
       setPage(Math.max(1, pending.page));
       if (pending.cardId) {
-        const idx = filteredItems.findIndex((item) => item.id === pending.cardId);
+        const idx = filteredItemsRef.current.findIndex((item) => item.id === pending.cardId);
         setCardIndex(idx >= 0 ? idx : 0);
       } else {
         setCardIndex(0);
@@ -210,7 +238,7 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
     setPage(1);
     setCardIndex(0);
     setFlipped(false);
-  }, [groupFilter, selectedSheet, statusFilter, localQuery, filteredItems]);
+  }, [groupFilter, selectedSheet, statusFilter, localQuery, launchToken]);
 
   // Track practiced vocab when viewing a Flashcard and bookmark exact resume position
   useEffect(() => {
@@ -282,10 +310,16 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
     const playSignature = `${activeCard.id}:${preferences.ttsVoice}`;
     if (lastAutoPlayedIdRef.current === playSignature) return;
     lastAutoPlayedIdRef.current = playSignature;
-    void playAudioRef.current(activeCardSpokenText, `card-${activeCard.id}`, {
-      silentOnBlocked: true,
-      isAutoPlay: true,
-    });
+    void playAudioRef
+      .current(activeCardSpokenText, `card-${activeCard.id}`, {
+        silentOnBlocked: true,
+        isAutoPlay: true,
+      })
+      .then((res) => {
+        if (res?.blocked && lastAutoPlayedIdRef.current === playSignature) {
+          lastAutoPlayedIdRef.current = null;
+        }
+      });
   }, [mode, preferences.autoPlayAudio, preferences.ttsVoice, activeCard, activeCardSpokenText]);
 
   useEffect(() => {
@@ -308,10 +342,12 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
         void playAudio(activeCardSpokenText, `card-${activeCard.id}`);
       } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'j') {
         e.preventDefault();
+        unlockAudio();
         setFlipped(false);
         setCardIndex((i) => Math.min(filteredItems.length - 1, i + 1));
       } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        unlockAudio();
         setFlipped(false);
         setCardIndex((i) => Math.max(0, i - 1));
       }
@@ -326,6 +362,7 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
     activeCardSpokenText,
     filteredItems.length,
     playAudio,
+    unlockAudio,
   ]);
 
   const activeSheetMeta = selectedSheet !== 0 ? sheets.find((s) => s.sheet === selectedSheet) : null;
@@ -1048,6 +1085,7 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  unlockAudio();
                   setFlipped(false);
                   setCardIndex((i) => Math.max(0, i - 1));
                 }}
@@ -1062,10 +1100,16 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    unlockAudio();
+                    const willLeaveFilter =
+                      (statusFilter === 'unseen' || statusFilter === 'known') &&
+                      vocabStatus[activeCard.id] !== 'review';
                     onSetVocabStatus(activeCard.id, 'review');
-                    if (safeCardIdx < filteredItems.length - 1) {
-                      setFlipped(false);
-                      setCardIndex((i) => i + 1);
+                    setFlipped(false);
+                    if (!willLeaveFilter && safeCardIdx < filteredItems.length - 1) {
+                      setCardIndex(safeCardIdx + 1);
+                    } else if (willLeaveFilter && safeCardIdx >= filteredItems.length - 1) {
+                      setCardIndex(Math.max(0, filteredItems.length - 2));
                     }
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-[12.5px] font-medium transition-colors ${
@@ -1080,10 +1124,16 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    unlockAudio();
+                    const willLeaveFilter =
+                      (statusFilter === 'unseen' || statusFilter === 'review') &&
+                      vocabStatus[activeCard.id] !== 'known';
                     onSetVocabStatus(activeCard.id, 'known');
-                    if (safeCardIdx < filteredItems.length - 1) {
-                      setFlipped(false);
-                      setCardIndex((i) => i + 1);
+                    setFlipped(false);
+                    if (!willLeaveFilter && safeCardIdx < filteredItems.length - 1) {
+                      setCardIndex(safeCardIdx + 1);
+                    } else if (willLeaveFilter && safeCardIdx >= filteredItems.length - 1) {
+                      setCardIndex(Math.max(0, filteredItems.length - 2));
                     }
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-[12.5px] font-medium transition-colors ${
@@ -1100,6 +1150,7 @@ export const VocabTrainer: React.FC<VocabTrainerProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  unlockAudio();
                   setFlipped(false);
                   setCardIndex((i) => Math.min(filteredItems.length - 1, i + 1));
                 }}

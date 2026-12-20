@@ -11,6 +11,7 @@ import {
   isDailyQuotaError,
   parseRetryAfterSeconds,
 } from './src/utils/ttsQuota.ts';
+import { normalizeToCleanWavBuffer } from './src/utils/wavDecoder.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,8 +23,12 @@ const ALLOWED_VOICES = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
 const ALLOWED_LANGS = new Set(['en-US', 'en-GB']);
 const MAX_TEXT_LENGTH = 240;
 const MAX_CACHE_ENTRIES = 600;
-const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
-const DISK_CACHE_DIR = path.join(os.tmpdir(), 'codexr-tts-cache-v1');
+const TTS_MODELS = [
+  'gemini-3.1-flash-tts-preview',
+  'gemini-3.8-flash-lite-tts',
+  'gemini-3.8-flash-tts',
+] as const;
+const DISK_CACHE_DIR = path.join(os.tmpdir(), 'codexr-tts-cache-v2');
 
 try {
   fs.mkdirSync(DISK_CACHE_DIR, { recursive: true });
@@ -31,7 +36,7 @@ try {
   // Ignore if temp directory is read-only
 }
 
-// Module-scope Gemini audio client targeting v1beta (required for Gemini 3.8 TTS models).
+// Module-scope Gemini audio client targeting v1beta (required for Gemini TTS models).
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
@@ -185,20 +190,26 @@ async function synthesizeWithModel(
   voice: string,
   language: string
 ): Promise<Buffer> {
+  // gemini-3.1-flash-tts-preview rejects speech_metadata annotations with HTTP 400;
+  // pass plain text directly and wrap its raw L16 PCM output into a clean 44-byte WAV.
+  const supportsAnnotations = model.startsWith('gemini-3.8-');
   const interaction = await audioAi.interactions.create({
     model,
-    input: [
-      {
-        type: 'text',
-        text,
-        annotations: [
+    input: supportsAnnotations
+      ? [
           {
-            type: 'speech_metadata',
-            style: 'Clear, natural, studio-quality English pronunciation teacher at a comfortable pace',
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style:
+                  'Clear, natural, studio-quality English pronunciation teacher at a comfortable pace',
+              },
+            ],
           },
-        ],
-      },
-    ],
+        ]
+      : text,
     response_format: { type: 'audio' },
     generation_config: {
       speech_config: [
@@ -213,9 +224,16 @@ async function synthesizeWithModel(
 
   const base64Audio = interaction.output_audio?.data;
   if (!base64Audio) {
-    throw new Error('Speech model returned an empty audio response.');
+    throw new Error(`Speech model (${model}) returned an empty audio response.`);
   }
-  return Buffer.from(base64Audio, 'base64');
+  const rawBuf = Buffer.from(base64Audio, 'base64');
+  const mimeType = interaction.output_audio?.mime_type ?? '';
+  const rawArrayBuffer = rawBuf.buffer.slice(
+    rawBuf.byteOffset,
+    rawBuf.byteOffset + rawBuf.byteLength
+  );
+  const cleanWavArrayBuffer = normalizeToCleanWavBuffer(rawArrayBuffer, mimeType);
+  return Buffer.from(cleanWavArrayBuffer);
 }
 
 async function synthesizeWavWithFallback(
@@ -248,8 +266,10 @@ async function synthesizeWavWithFallback(
       } catch (err) {
         lastError = err;
         const status = extractStatusCode(err);
+        const raw = extractRawErrorText(err);
+        console.warn(`[TTS] ${model} failed (HTTP ${status}): ${raw.slice(0, 180)}`);
+
         if (status === 429) {
-          const raw = extractRawErrorText(err);
           const isDaily = isDailyQuotaError(raw);
           const retrySec = parseRetryAfterSeconds(raw, extractRetryHeader(err));
           const untilMs = Date.now() + retrySec * 1000;

@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { FiAlertCircle, FiX } from 'react-icons/fi';
 import type { TtsVoice } from '../types/toeic';
-import { TtsApiError, fetchNaturalVoiceBlob } from '../utils/audioPlayer';
+import { TtsApiError, fetchNaturalVoiceBuffer } from '../utils/audioPlayer';
 import { formatTextForSpeech } from '../utils/speechFormat';
 import { buildCleanPcmWavBuffer, parsePcmWav } from '../utils/wavDecoder';
 
@@ -12,11 +12,21 @@ interface AudioPlayOptions {
   isAutoPlay?: boolean;
 }
 
+export interface AudioPlayResult {
+  started: boolean;
+  blocked?: boolean;
+}
+
 interface AudioContextValue {
   activeKey: string | null;
   status: AudioPlayStatus;
   voice: TtsVoice;
-  play: (rawText: string, keyOverride?: string, options?: AudioPlayOptions) => Promise<void>;
+  unlockAudio: () => void;
+  play: (
+    rawText: string,
+    keyOverride?: string,
+    options?: AudioPlayOptions
+  ) => Promise<AudioPlayResult>;
   stop: () => void;
 }
 
@@ -33,21 +43,44 @@ function getAudioContextConstructor(): typeof window.AudioContext | null {
   return win.AudioContext ?? win.webkitAudioContext ?? null;
 }
 
+function enableIosPlaybackAudioSession(): void {
+  if (typeof navigator === 'undefined') return;
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Ignore unsupported audioSession API
+  }
+}
+
 function isAutoPlayBlockedError(err: unknown): boolean {
   if (err instanceof DOMException) {
     return err.name === 'NotAllowedError' || err.name === 'AbortError';
   }
   if (err instanceof Error) {
-    return /notallowed|abort|user gesture|didn't interact/i.test(err.name + ' ' + err.message);
+    return /notallowed|abort|user gesture|didn't interact/i.test(`${err.name} ${err.message}`);
+  }
+  return false;
+}
+
+function isSafariNotFoundError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'NotFoundError') return true;
+  if (err instanceof Error && /object can not be found here|notfounderror/i.test(`${err.name} ${err.message}`)) {
+    return true;
   }
   return false;
 }
 
 function formatFriendlyPlaybackError(err: unknown): string {
   if (err instanceof TtsApiError) return err.message;
+  if (isSafariNotFoundError(err)) {
+    return 'Dữ liệu âm thanh tạm thời không tìm thấy trong bộ nhớ đệm. Hãy nhấn Listen để tải lại.';
+  }
   if (err instanceof DOMException) {
     if (err.name === 'NotSupportedError') {
-      return 'Trình duyệt này chưa hỗ trợ phát định dạng âm thanh này. Hãy thử nhấn nút nghe lại hoặc cập nhật trình duyệt.';
+      return 'Trình duyệt này chưa hỗ trợ phát định dạng âm thanh này. Hãy nhấn Listen để thử lại hoặc mở bằng Chrome/Safari mới nhất.';
     }
     if (err.name === 'NotAllowedError') {
       return 'Trình duyệt đang chặn tự động phát âm thanh. Hãy nhấn nút Listen để phát.';
@@ -57,11 +90,9 @@ function formatFriendlyPlaybackError(err: unknown): string {
     }
   }
   if (err instanceof Error && /operation is not supported/i.test(err.message)) {
-    return 'Trình duyệt này không hỗ trợ phát trực tiếp bản ghi âm. Hãy thử nhấn Listen lần nữa hoặc mở bằng Chrome/Safari mới nhất.';
+    return 'Trình duyệt này chưa hỗ trợ phát trực tiếp bản ghi âm. Hãy nhấn Listen lại hoặc mở bằng Chrome/Safari mới nhất.';
   }
-  return err instanceof Error && err.message
-    ? err.message
-    : 'Không thể phát âm thanh lúc này.';
+  return err instanceof Error && err.message ? err.message : 'Không thể phát âm thanh lúc này.';
 }
 
 export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children }) => {
@@ -77,13 +108,16 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
   const errorTimerRef = useRef<number | null>(null);
   const hasShownAutoQuotaNoticeRef = useRef(false);
   const hasShownAutoBlockedRef = useRef(false);
+  const hasPlayedSilentBufferRef = useRef(false);
 
   const getOrCreateAudioContext = useCallback((): AudioContext | null => {
     const Ctor = getAudioContextConstructor();
     if (!Ctor) return null;
     if (!webAudioCtxRef.current || webAudioCtxRef.current.state === 'closed') {
       try {
+        enableIosPlaybackAudioSession();
         webAudioCtxRef.current = new Ctor();
+        hasPlayedSilentBufferRef.current = false;
       } catch {
         return null;
       }
@@ -91,41 +125,46 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
     return webAudioCtxRef.current;
   }, []);
 
-  const unlockAudioContext = useCallback(() => {
+  const unlockAudio = useCallback(() => {
+    enableIosPlaybackAudioSession();
     const ctx = getOrCreateAudioContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx.state !== 'running') {
       void ctx.resume().catch(() => {});
     }
-    // Play a 1-sample silent buffer once to unlock iOS Safari Web Audio permanently
-    try {
-      const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
-      const src = ctx.createBufferSource();
-      src.buffer = silent;
-      src.connect(ctx.destination);
-      src.start(0);
-    } catch {
-      // Ignore unlock failures
+    if (!hasPlayedSilentBufferRef.current) {
+      try {
+        const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+        hasPlayedSilentBufferRef.current = true;
+      } catch {
+        // Will retry on next user gesture
+      }
     }
   }, [getOrCreateAudioContext]);
 
-  // Unlock AudioContext on the first user gesture so Flashcard auto-play works on iOS/Safari
+  // Keep lightweight unlock listeners active whenever AudioContext is suspended or interrupted (iOS/Safari)
   useEffect(() => {
-    const onFirstGesture = () => {
-      unlockAudioContext();
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('touchstart', onFirstGesture);
-      window.removeEventListener('keydown', onFirstGesture);
+    const onGesture = () => {
+      const ctx = webAudioCtxRef.current;
+      if (!ctx || ctx.state !== 'running' || !hasPlayedSilentBufferRef.current) {
+        unlockAudio();
+      }
     };
-    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
-    window.addEventListener('touchstart', onFirstGesture, { passive: true });
-    window.addEventListener('keydown', onFirstGesture, { passive: true });
+    window.addEventListener('pointerup', onGesture, { passive: true });
+    window.addEventListener('touchend', onGesture, { passive: true });
+    window.addEventListener('click', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
     return () => {
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('touchstart', onFirstGesture);
-      window.removeEventListener('keydown', onFirstGesture);
+      window.removeEventListener('pointerup', onGesture);
+      window.removeEventListener('touchend', onGesture);
+      window.removeEventListener('click', onGesture);
+      window.removeEventListener('keydown', onGesture);
     };
-  }, [unlockAudioContext]);
+  }, [unlockAudio]);
 
   const cleanupPlayback = useCallback(() => {
     if (activeSourceRef.current) {
@@ -181,6 +220,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
 
   const playViaHtmlAudio = useCallback(
     async (rawBuffer: ArrayBuffer, token: number): Promise<void> => {
+      enableIosPlaybackAudioSession();
       const cleanBuffer = buildCleanPcmWavBuffer(rawBuffer) ?? rawBuffer;
       const wavBlob = new Blob([cleanBuffer], { type: 'audio/wav' });
       const url = URL.createObjectURL(wavBlob);
@@ -217,25 +257,21 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
   );
 
   const playViaWebAudio = useCallback(
-    async (rawBuffer: ArrayBuffer, token: number, isAutoPlay: boolean): Promise<boolean> => {
+    async (rawBuffer: ArrayBuffer, token: number): Promise<'played' | 'unavailable' | 'blocked'> => {
       const ctx = getOrCreateAudioContext();
-      if (!ctx) return false;
+      if (!ctx) return 'unavailable';
 
-      if (ctx.state === 'suspended') {
+      if (ctx.state !== 'running') {
         try {
           await ctx.resume();
         } catch {
-          // Will check state below
+          // Will inspect state right below
         }
       }
-      if (requestTokenRef.current !== token) return true;
+      if (requestTokenRef.current !== token) return 'played';
 
-      // On auto-play before any user gesture, stay silent instead of throwing/falling back into NotSupportedError
-      if (ctx.state === 'suspended') {
-        if (isAutoPlay) {
-          throw new DOMException('Playback paused until user gesture.', 'NotAllowedError');
-        }
-        return false;
+      if (ctx.state !== 'running') {
+        return 'blocked';
       }
 
       let audioBuffer: AudioBuffer | null = null;
@@ -262,10 +298,10 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
           const clean = buildCleanPcmWavBuffer(rawBuffer) ?? rawBuffer;
           audioBuffer = await ctx.decodeAudioData(clean.slice(0));
         } catch {
-          return false;
+          return 'unavailable';
         }
       }
-      if (requestTokenRef.current !== token) return true;
+      if (requestTokenRef.current !== token) return 'played';
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
@@ -282,27 +318,35 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
 
       setStatus('playing');
       source.start(0);
-      return true;
+      return 'played';
     },
     [getOrCreateAudioContext, cleanupPlayback]
   );
 
   const play = useCallback(
-    async (rawText: string, keyOverride?: string, options?: AudioPlayOptions) => {
+    async (
+      rawText: string,
+      keyOverride?: string,
+      options?: AudioPlayOptions
+    ): Promise<AudioPlayResult> => {
       const cleaned = formatTextForSpeech(rawText);
-      if (!cleaned) return;
+      if (!cleaned) return { started: false };
 
       const key = keyOverride ?? cleaned.toLowerCase();
 
-      // Clicking the active playing/loading item stops playback cleanly
+      // Clicking the active playing/loading item stops playback cleanly;
+      // auto-play should never accidentally cancel an active request for the same card.
       if (activeKey === key && status !== 'idle') {
+        if (options?.isAutoPlay) {
+          return { started: true };
+        }
         stop();
-        return;
+        return { started: false };
       }
 
       // On manual click, unlock Web Audio synchronously within the user gesture stack
       if (!options?.isAutoPlay) {
-        unlockAudioContext();
+        unlockAudio();
         setErrorMessage(null);
       }
 
@@ -312,59 +356,80 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
       setActiveKey(key);
       setStatus('loading');
 
-      try {
-        const blob = await fetchNaturalVoiceBlob(cleaned, voice, 'en-US');
-        if (requestTokenRef.current !== token) return;
+      const attemptPlay = async (bypassCache: boolean): Promise<AudioPlayResult> => {
+        const arrayBuffer = await fetchNaturalVoiceBuffer(cleaned, voice, 'en-US', {
+          bypassCache,
+        });
+        if (requestTokenRef.current !== token) return { started: false };
 
         // Reset quota toast guard once live audio succeeds again
         hasShownAutoQuotaNoticeRef.current = false;
 
-        const arrayBuffer = await blob.arrayBuffer();
-        if (requestTokenRef.current !== token) return;
+        const webAudioResult = await playViaWebAudio(arrayBuffer, token);
+        if (webAudioResult === 'played') {
+          return { started: true };
+        }
 
-        const playedByWebAudio = await playViaWebAudio(
-          arrayBuffer,
-          token,
-          Boolean(options?.isAutoPlay)
-        );
-        if (!playedByWebAudio && requestTokenRef.current === token) {
+        if (webAudioResult === 'blocked' && options?.isAutoPlay) {
+          // Stay silent before first user gesture instead of triggering NotSupportedError from <audio>
+          cleanupPlayback();
+          setActiveKey(null);
+          setStatus('idle');
+          return { started: false, blocked: true };
+        }
+
+        if (requestTokenRef.current === token) {
           await playViaHtmlAudio(arrayBuffer, token);
+          return { started: true };
+        }
+        return { started: false };
+      };
+
+      try {
+        try {
+          return await attemptPlay(false);
+        } catch (firstErr) {
+          if (requestTokenRef.current === token && isSafariNotFoundError(firstErr)) {
+            return await attemptPlay(true);
+          }
+          throw firstErr;
         }
       } catch (err) {
-        if (requestTokenRef.current !== token) return;
+        if (requestTokenRef.current !== token) return { started: false };
         cleanupPlayback();
         setActiveKey(null);
         setStatus('idle');
 
         if (isAutoPlayBlockedError(err)) {
           if (options?.silentOnBlocked || options?.isAutoPlay) {
-            return;
+            return { started: false, blocked: true };
           }
           if (!hasShownAutoBlockedRef.current) {
             hasShownAutoBlockedRef.current = true;
             showError(formatFriendlyPlaybackError(err));
           }
-          return;
+          return { started: false, blocked: true };
         }
         if (err instanceof TtsApiError && err.status === 429) {
           if (options?.isAutoPlay && hasShownAutoQuotaNoticeRef.current) {
-            return;
+            return { started: false };
           }
           hasShownAutoQuotaNoticeRef.current = true;
           showError(err.message);
-          return;
+          return { started: false };
         }
         if (options?.isAutoPlay && err instanceof DOMException && err.name === 'NotSupportedError') {
-          return;
+          return { started: false, blocked: true };
         }
         showError(formatFriendlyPlaybackError(err));
+        return { started: false };
       }
     },
     [
       activeKey,
       status,
       stop,
-      unlockAudioContext,
+      unlockAudio,
       cleanupPlayback,
       voice,
       playViaWebAudio,
@@ -387,7 +452,7 @@ export const AudioProvider: React.FC<AudioProviderProps> = ({ voice, children })
   }, [stop]);
 
   return (
-    <AudioContext.Provider value={{ activeKey, status, voice, play, stop }}>
+    <AudioContext.Provider value={{ activeKey, status, voice, unlockAudio, play, stop }}>
       {children}
       {errorMessage && (
         <div

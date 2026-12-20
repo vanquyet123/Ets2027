@@ -31,7 +31,14 @@ import {
   isDailyQuotaError,
   parseRetryAfterSeconds,
 } from './ttsQuota';
-import { buildCleanPcmWavBuffer, parsePcmWav } from './wavDecoder';
+import {
+  buildCleanPcmWavBuffer,
+  isRiffWavBuffer,
+  normalizeToCleanWavBuffer,
+  parsePcmMimeParams,
+  parsePcmWav,
+  wrapPcm16AsWavBuffer,
+} from './wavDecoder';
 
 test('parser extracts all 46 TOEIC questions and 800 vocab entries from source file', () => {
   const raw = fs.readFileSync(
@@ -419,4 +426,35 @@ test('wavDecoder parses 24kHz mono 16-bit PCM WAV and strips trailing C2PA chunk
   // Invalid buffer returns null safely
   assert.equal(parsePcmWav(new ArrayBuffer(12)), null);
 });
+
+test('wavDecoder wraps raw Gemini 3.1 L16 PCM bytes into standard 44-byte RIFF/WAVE buffers', () => {
+  const params = parsePcmMimeParams('audio/l16; rate=24000; channels=1');
+  assert.deepEqual(params, { sampleRate: 24000, numChannels: 1 });
+  assert.deepEqual(parsePcmMimeParams('audio/L16;codec=pcm;rate=16000'), {
+    sampleRate: 16000,
+    numChannels: 1,
+  });
+
+  const pcm = new Uint8Array(8);
+  const pcmView = new DataView(pcm.buffer);
+  pcmView.setInt16(0, 0, true);
+  pcmView.setInt16(2, 16384, true);
+  pcmView.setInt16(4, -16384, true);
+  pcmView.setInt16(6, 32767, true);
+
+  assert.equal(isRiffWavBuffer(pcm), false);
+  const wrapped = wrapPcm16AsWavBuffer(pcm, 24000, 1);
+  assert.equal(wrapped.byteLength, 44 + 8);
+  assert.equal(isRiffWavBuffer(wrapped), true);
+
+  const normalized = normalizeToCleanWavBuffer(pcm.buffer, 'audio/l16; rate=24000; channels=1');
+  assert.equal(normalized.byteLength, 44 + 8);
+  const parsed = parsePcmWav(normalized);
+  assert.ok(parsed);
+  assert.equal(parsed.sampleRate, 24000);
+  assert.equal(parsed.numChannels, 1);
+  assert.equal(parsed.frameCount, 4);
+  assert.ok(Math.abs(parsed.channels[0][1] - 0.5) < 1e-4);
+});
+
 
