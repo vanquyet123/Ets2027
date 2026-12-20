@@ -1,0 +1,294 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // --- Blueprint Validation Helpers (Anti-Update-Gap) ---
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'ownerId',
+          'displayName',
+          'email',
+          'loginCount',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'displayName',
+          'email',
+          'loginCount',
+          'createdAt',
+          'updatedAt',
+          'lastLoginAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == uid
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() <= 200
+        && data.loginCount is number
+        && data.loginCount >= 1
+        && data.loginCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidProjectStatuses(ps) {
+      return ps is map
+        && ps.keys().hasAll(['part5-6', 'vocab-sheets', 'error-log'])
+        && ps.keys().hasOnly(['part5-6', 'vocab-sheets', 'error-log'])
+        && ps['part5-6'] in ['active', 'archived', 'terminated']
+        && ps['vocab-sheets'] in ['active', 'archived', 'terminated']
+        && ps['error-log'] in ['active', 'archived', 'terminated'];
+    }
+
+    function isValidPreferences(p) {
+      return p is map
+        && p.keys().hasAll([
+          'autoShowExplanation',
+          'showTranslationInDrill',
+          'keyboardShortcuts',
+          'compactVocabRows',
+          'ttsVoice',
+          'autoPlayAudio',
+          'showIpa'
+        ])
+        && p.keys().hasOnly([
+          'autoShowExplanation',
+          'showTranslationInDrill',
+          'keyboardShortcuts',
+          'compactVocabRows',
+          'ttsVoice',
+          'autoPlayAudio',
+          'showIpa'
+        ])
+        && p.autoShowExplanation is bool
+        && p.showTranslationInDrill is bool
+        && p.keyboardShortcuts is bool
+        && p.compactVocabRows is bool
+        && p.ttsVoice in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']
+        && p.autoPlayAudio is bool
+        && p.showIpa is bool;
+    }
+
+    function isValidResume(r) {
+      return r is map
+        && r.keys().hasAll([
+          'activeTab',
+          'workbenchTab',
+          'selectedQuestionId',
+          'vocabGroup',
+          'vocabSheet',
+          'vocabMode',
+          'vocabPage',
+          'lastFlashcardId',
+          'lastVocabId',
+          'lastActivityKind',
+          'lastActivityLabel',
+          'lastStudiedAtMs'
+        ])
+        && r.keys().hasOnly([
+          'activeTab',
+          'workbenchTab',
+          'selectedQuestionId',
+          'vocabGroup',
+          'vocabSheet',
+          'vocabMode',
+          'vocabPage',
+          'lastFlashcardId',
+          'lastVocabId',
+          'lastActivityKind',
+          'lastActivityLabel',
+          'lastStudiedAtMs'
+        ])
+        && r.activeTab in ['overview', 'projects', 'inbox', 'clients', 'schedule', 'reports', 'settings']
+        && r.workbenchTab in ['drill', 'vocab']
+        && r.selectedQuestionId is number
+        && r.selectedQuestionId >= 101
+        && r.selectedQuestionId <= 146
+        && r.vocabGroup in ['all', 'core', 'part1']
+        && r.vocabSheet is number
+        && r.vocabSheet >= 0
+        && r.vocabSheet <= 15
+        && r.vocabMode in ['table', 'flashcards']
+        && r.vocabPage is number
+        && r.vocabPage >= 1
+        && r.vocabPage <= 200
+        && r.lastFlashcardId is string
+        && r.lastFlashcardId.size() <= 32
+        && r.lastVocabId is string
+        && r.lastVocabId.size() <= 32
+        && r.lastActivityKind in ['drill', 'flashcard', 'vocab', 'schedule', 'inbox', 'none']
+        && r.lastActivityLabel is string
+        && r.lastActivityLabel.size() <= 140
+        && r.lastStudiedAtMs is number
+        && r.lastStudiedAtMs >= 0;
+    }
+
+    function isValidUserProgress(data, uid) {
+      return data.keys().hasAll([
+          'ownerId',
+          'schemaVersion',
+          'answers',
+          'flaggedQuestions',
+          'vocabStatus',
+          'practicedVocab',
+          'customBlankTerms',
+          'completedSessions',
+          'projectStatuses',
+          'preferences',
+          'resume',
+          'userNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'schemaVersion',
+          'answers',
+          'flaggedQuestions',
+          'vocabStatus',
+          'practicedVocab',
+          'customBlankTerms',
+          'completedSessions',
+          'projectStatuses',
+          'preferences',
+          'resume',
+          'userNotes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == uid
+        && data.schemaVersion is number
+        && data.schemaVersion == 1
+        && data.answers is map
+        && data.answers.size() <= 60
+        && data.flaggedQuestions is list
+        && data.flaggedQuestions.size() <= 60
+        && (data.flaggedQuestions.size() == 0 || data.flaggedQuestions[0] is number)
+        && data.vocabStatus is map
+        && data.vocabStatus.size() <= 1300
+        && data.practicedVocab is list
+        && data.practicedVocab.size() <= 1500
+        && (data.practicedVocab.size() == 0 || data.practicedVocab[0] is string)
+        && data.customBlankTerms is map
+        && data.customBlankTerms.size() <= 40
+        && data.completedSessions is list
+        && data.completedSessions.size() <= 40
+        && (data.completedSessions.size() == 0 || data.completedSessions[0] is string)
+        && isValidProjectStatuses(data.projectStatuses)
+        && isValidPreferences(data.preferences)
+        && isValidResume(data.resume)
+        && data.userNotes is map
+        && data.userNotes.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId}/private/profile ---
+    match /users/{userId}/private/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && docId == 'profile';
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'profile'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().loginCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastLoginAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'profile'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().lastLoginAt == request.time
+        && incoming().loginCount == existing().loginCount + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'loginCount',
+          'updatedAt',
+          'lastLoginAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /users/{userId}/progress/main ---
+    match /users/{userId}/progress/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && docId == 'main';
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'main'
+        && isValidUserProgress(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'main'
+        && isValidUserProgress(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'answers',
+          'flaggedQuestions',
+          'vocabStatus',
+          'practicedVocab',
+          'customBlankTerms',
+          'completedSessions',
+          'projectStatuses',
+          'preferences',
+          'resume',
+          'userNotes',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId) && docId == 'main';
+    }
+  }
+}

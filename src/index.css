@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: "Playfair Display", Georgia, Cambria, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-espresso-950: #0c0806;
+  --color-espresso-900: #150d09;
+  --color-espresso-850: #1c110c;
+  --color-espresso-800: #2a1c16;
+  --color-cream-100: #f7efe8;
+  --color-cream-200: #e8d5c4;
+  --color-bronze-300: #c7b4a6;
+  --color-bronze-400: #9c8b80;
+  --color-amber-400: #ffb86c;
+  --color-amber-500: #ff8a3d;
+  --color-cyan-400: #3de0d6;
+}
+
+@layer base {
+  html {
+    background-color: #0c0806;
+    color: #f5ece4;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  body {
+    min-height: 100vh;
+    overflow-x: hidden;
+    background: radial-gradient(ellipse 85% 70% at 22% 18%, #21130d 0%, #140c08 46%, #0c0806 100%);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(255, 184, 108, 0.78);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Curved Sidebar V2 exact glass surface */
+.curved-sidebar-shell {
+  background: linear-gradient(
+    165deg,
+    rgba(50, 33, 25, 0.64) 0%,
+    rgba(38, 25, 19, 0.58) 48%,
+    rgba(28, 18, 14, 0.68) 100%
+  );
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255, 232, 214, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 245, 236, 0.16),
+    inset 1px 0 0 rgba(255, 224, 198, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 24px 64px rgba(0, 0, 0, 0.55),
+    0 20px 60px rgba(255, 130, 50, 0.12);
+}
+
+/* Distinct warm curved luminous active pill (non-distorted radius-matched stroke) */
+.curved-nav-active {
+  background:
+    radial-gradient(ellipse 65% 120% at 8% 82%, rgba(255, 166, 98, 0.32) 0%, transparent 66%),
+    linear-gradient(
+      102deg,
+      rgba(255, 214, 178, 0.22) 0%,
+      rgba(255, 148, 78, 0.14) 36%,
+      rgba(255, 224, 198, 0.07) 78%,
+      rgba(255, 210, 175, 0.03) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 232, 0.24),
+    inset 2px -2px 14px -6px rgba(255, 164, 92, 0.42),
+    0 10px 24px -8px rgba(255, 138, 61, 0.3);
+}
+
+.curved-nav-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.25px;
+  background: linear-gradient(
+    118deg,
+    rgba(255, 236, 216, 0.72) 0%,
+    rgba(255, 162, 92, 0.58) 28%,
+    rgba(255, 200, 152, 0.18) 60%,
+    rgba(255, 232, 214, 0.06) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Workspace single-elevation warm glass panel */
+.workspace-glass {
+  background: linear-gradient(
+    170deg,
+    rgba(32, 21, 16, 0.78) 0%,
+    rgba(22, 14, 11, 0.82) 100%
+  );
+  border: 1px solid rgba(255, 232, 214, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 242, 230, 0.08);
+}
+
+/* Inset release notes glass card */
+.promo-glass-card {
+  background: linear-gradient(
+    145deg,
+    rgba(28, 18, 14, 0.62) 0%,
+    rgba(48, 30, 20, 0.52) 65%,
+    rgba(64, 38, 22, 0.48) 100%
+  );
+  border: 1px solid rgba(255, 226, 200, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 232, 0.12),
+    inset 0 -12px 28px -18px rgba(255, 138, 61, 0.25);
+}
+
+/* Subtle custom scrollbars */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 213, 196, 0.18) transparent;
+}
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(232, 213, 196, 0.18);
+  border-radius: 9999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(232, 213, 196, 0.32);
+}
+
+/* 3D flashcard flip helpers */
+.perspective-1000 {
+  perspective: 1100px;
+}
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

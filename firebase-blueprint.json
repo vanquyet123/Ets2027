@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private learner profile metadata isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Learner display name from Google Sign-In."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Verified account email address (PII, owner-read only)."
+        },
+        "loginCount": {
+          "type": "number",
+          "description": "Total sign-in sessions recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile update."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent sign-in."
+        }
+      },
+      "required": ["ownerId", "displayName", "email", "loginCount", "createdAt", "updatedAt", "lastLoginAt"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Complete TOEIC Reading & Vocabulary progress, preferences, and resume cursor for one user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID owning this progress document."
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Progress schema version integer."
+        },
+        "answers": {
+          "type": "object",
+          "description": "Map of question ID string to selected option (A|B|C|D)."
+        },
+        "flaggedQuestions": {
+          "type": "array",
+          "description": "Bounded list of flagged question IDs (max 60)."
+        },
+        "vocabStatus": {
+          "type": "object",
+          "description": "Map of vocabulary ID to status (known|review)."
+        },
+        "practicedVocab": {
+          "type": "array",
+          "description": "Bounded list of practiced or seen vocabulary IDs (max 1500)."
+        },
+        "customBlankTerms": {
+          "type": "object",
+          "description": "Map of Sheet 9 blank ID to user-filled English word (max 40 keys)."
+        },
+        "completedSessions": {
+          "type": "array",
+          "description": "Bounded list of completed schedule session IDs (max 40)."
+        },
+        "projectStatuses": {
+          "type": "object",
+          "description": "Status map for workspace modules (part5-6, vocab-sheets, error-log)."
+        },
+        "preferences": {
+          "type": "object",
+          "description": "Learner preferences including voice, auto-play, IPA visibility, and layout."
+        },
+        "resume": {
+          "type": "object",
+          "description": "Exact last study position for seamless resume across logins and devices."
+        },
+        "userNotes": {
+          "type": "object",
+          "description": "Optional per-item learner notes (max 200 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial cloud progress creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest progress sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "schemaVersion",
+        "answers",
+        "flaggedQuestions",
+        "vocabStatus",
+        "practicedVocab",
+        "customBlankTerms",
+        "completedSessions",
+        "projectStatuses",
+        "preferences",
+        "resume",
+        "userNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user profile metadata (docId is strictly 'profile')."
+    },
+    "/users/{userId}/progress/{docId}": {
+      "schema": { "$ref": "#/entities/UserProgress" },
+      "description": "Synced TOEIC progress state and resume bookmark (docId is strictly 'main')."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "CodeXr — TOEIC Reading & Vocabulary Workspace",
+  "description": "A curved glass sidebar dashboard with interactive TOEIC Reading Part 5–6 drills, 1,180 vocabulary terms and Part 1 phrases, and natural AI voice audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
